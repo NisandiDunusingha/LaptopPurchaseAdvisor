@@ -197,7 +197,10 @@ class LaptopAdvisor(ctk.CTk):
     def resize_dashboard(self, event=None):
         if not hasattr(self, "form"):
             return
-        width = self.dashboard.winfo_width()
+        # winfo_width() is in physical pixels; CTk wraplength is in
+        # logical units. Convert before computing widths (e.g. Windows 125%).
+        scale = self.hero._get_widget_scaling()
+        width = self.dashboard.winfo_width() / scale
         if width < 100:
             return
         stacked = width < 740
@@ -210,9 +213,11 @@ class LaptopAdvisor(ctk.CTk):
         hero_size = (180, 101) if width < 740 else (245, 138)
         self.hero.configure(image=self.image("laptop", hero_size))
         panel_width = width if stacked else width / 2
-        self.status.configure(wraplength=max(220, int(panel_width - 65)))
+        self.status.configure(wraplength=max(100, int(panel_width - 65)))
+        # Reserve room for panel/card margins, text padding, and a safety gap.
+        # The label can expand vertically when the recommendation wraps.
         for label in self.result_labels.values():
-            label.configure(wraplength=max(85, int(panel_width / 2 - 55)))
+            label.configure(wraplength=max(60, int(panel_width / 2 - 58)))
 
     def create_dropdown(self, parent, label, choices):
         self.label(parent, label, 13, True).pack(anchor="w", padx=20, pady=(13, 5))
@@ -231,8 +236,9 @@ class LaptopAdvisor(ctk.CTk):
         ctk.CTkLabel(card, text="", image=self.image(icon, (29, 29))).pack(
             anchor="w", padx=12, pady=(13, 2))
         self.label(card, title, 12, color=MUTED).pack(anchor="w", padx=12)
-        value = self.label(card, "—", 17, True, wraplength=140, justify="left")
-        value.pack(anchor="w", padx=12, pady=(6, 13))
+        value = self.label(card, "—", 16, True, wraplength=120,
+                           justify="left", anchor="w")
+        value.pack(fill="x", anchor="w", padx=12, pady=(6, 13))
         self.result_labels[code] = value
 
     def change_theme(self, mode):
