@@ -2,6 +2,9 @@
 from pathlib import Path
 from collections.abc import Mapping
 import argparse
+from queue import Queue, Empty
+from threading import Thread
+from prolog_bridge import parse_preferences, query_prolog, PrologError
 import tkinter as tk
 from tkinter import messagebox
 import customtkinter as ctk
@@ -22,15 +25,18 @@ ERROR = ("#B42318", "#FF9A91")
 SUCCESS = ("#176B43", "#79E1A9")
 OPTIONS = {
     "usage": ("Select usage", "Studying", "Office Work", "Programming", "Gaming", "Graphic Design"),
-    "budget": ("Select budget", "Low", "Medium", "High"),
-    "portability": ("Select portability", "High", "Medium", "Low"),
+    "portability": ("Select portability", "Yes", "No"),
 }
 SPECS = (("CPU", "Processor", "cpu"), ("RAM", "Memory", "ram"),
          ("SSD", "Storage", "ssd"), ("GPU", "Graphics", "gpu"))
 
 
 def validate_preferences(values):
-    return all(values.get(key) in choices[1:] for key, choices in OPTIONS.items())
+    try:
+        parse_preferences(values.get("usage"), values.get("budget"), values.get("portability"))
+    except ValueError:
+        return False
+    return True
 
 
 def format_specifications(specifications):
@@ -50,7 +56,10 @@ class LaptopAdvisor(ctk.CTk):
         self.geometry("1200x780")
         self.minsize(900, 620)
         self.configure(fg_color=BG)
-        self.provider = recommendation_provider
+        self.provider = recommendation_provider if recommendation_provider is not None else query_prolog
+        self.requests = Queue()
+        self.request_id = 0
+        self.is_busy = False
         self.demo = demo
         self.result_labels = {}
         self.fields = {}
@@ -65,6 +74,8 @@ class LaptopAdvisor(ctk.CTk):
         self.create_sidebar()
         self.create_dashboard()
         self.reset()
+        self.budget_var.trace_add("write", self.preference_changed)
+        self.after(80, self.poll_results)
 
     def image(self, name, size):
         key = name, size
@@ -140,10 +151,16 @@ class LaptopAdvisor(ctk.CTk):
                             border_width=1, border_color=BORDER)
         form.grid(row=2, column=0, sticky="nsew", padx=6)
         self.label(form, "Your preferences", 20, True).pack(anchor="w", padx=20, pady=(22, 4))
-        self.label(form, "Select all three options.", 12, color=MUTED).pack(anchor="w", padx=20)
-        for key, label in [("usage", "Primary usage"), ("budget", "Budget level"),
-                           ("portability", "Portability")]:
-            self.fields[key] = self.create_dropdown(form, label, OPTIONS[key])
+        self.label(form, "Choose usage, enter a budget, and select portability.", 12, color=MUTED).pack(anchor="w", padx=20)
+        self.fields["usage"] = self.create_dropdown(form, "Primary usage", OPTIONS["usage"])
+        self.label(form, "Budget amount", 13, True).pack(anchor="w", padx=20, pady=(13, 5))
+        self.budget_var = tk.StringVar(value="")
+        self.fields["budget"] = ctk.CTkEntry(form, textvariable=self.budget_var, height=40,
+            corner_radius=9, fg_color=CARD, border_color=BORDER, text_color=TEXT,
+            font=("Segoe UI", 13))
+        self.fields["budget"].pack(fill="x", padx=20)
+        self.label(form, "Enter a whole number, e.g. 200000.", 11, color=MUTED).pack(anchor="w", padx=20)
+        self.fields["portability"] = self.create_dropdown(form, "Is portability important?", OPTIONS["portability"])
         self.usage = self.fields["usage"]
         self.budget = self.fields["budget"]
         self.portability = self.fields["portability"]
@@ -229,35 +246,96 @@ class LaptopAdvisor(ctk.CTk):
         for label in self.result_labels.values():
             label.configure(text="—")
 
-    def preference_changed(self, _value=None):
+    def invalidate_request(self):
+        self.request_id += 1
+        self.is_busy = False
+        self.find_button.configure(state="normal", text="Find my laptop")
+
+    def preference_changed(self, *_args):
+        self.invalidate_request()
         self.clear_results()
         self.status.configure(text="Preferences changed. Select Find my laptop to continue.",
                               text_color=MUTED)
 
     def recommend(self):
+        if self.is_busy:
+            return
         self.clear_results()
         values = {key: field.get() for key, field in self.fields.items()}
-        if not validate_preferences(values):
-            self.status.configure(text="Please complete all three preferences.", text_color=ERROR)
+        args = (values["usage"], values["budget"], values["portability"])
+        try:
+            parse_preferences(*args)
+        except ValueError as exc:
+            self.status.configure(text=str(exc), text_color=ERROR)
             return
         if self.demo:
             self.display_recommendation({key: "Sample " + key for key, _, _ in SPECS})
             self.status.configure(text="DEMO ONLY — example card labels, not real recommendations.",
                                   text_color=ICON)
             return
-        if self.provider is None:
-            self.status.configure(text="Preferences validated. The Prolog recommendation engine is not connected yet.",
-                                  text_color=ICON)
-            return
+        self.request_id += 1
+        request_id = self.request_id
+        self.is_busy = True
+        self.find_button.configure(state="disabled", text="Finding recommendation...")
+        self.status.configure(text="Checking your preferences with Prolog...", text_color=ICON)
+        Thread(target=self.run_provider, args=(request_id, args), daemon=True).start()
+
+    def run_provider(self, request_id, args):
+        # Worker never interacts with Tk widgets.
         try:
-            # The team supplies a callable: provider(usage, budget, portability) -> mapping.
-            # It is responsible for mapping UI choices to actual Prolog atoms and querying Prolog.
-            specs = self.provider(values["usage"], values["budget"], values["portability"])
-            self.display_recommendation(specs)
+            result = self.provider(*args)
+            self.requests.put((request_id, result, None))
         except Exception as exc:
-            self.status.configure(text="Could not retrieve a recommendation. See terminal for details.",
+            self.requests.put((request_id, None, exc))
+
+    def poll_results(self):
+        while True:
+            try:
+                request_id, result, exc = self.requests.get_nowait()
+            except Empty:
+                break
+            if request_id != self.request_id:
+                continue
+            self.is_busy = False
+            self.find_button.configure(state="normal", text="Find my laptop")
+            if exc is not None:
+                print(f"Recommendation error: {exc}")
+                message = str(exc) if isinstance(exc, PrologError) else "Could not retrieve a recommendation. See terminal for details."
+                # Keep long diagnostic messages in terminal, not in the cards.
+                self.status.configure(text=message.splitlines()[0][:220], text_color=ERROR)
+                continue
+            try:
+                self.display_response(result)
+            except (TypeError, KeyError, ValueError) as exc:
+                print(f"Invalid recommendation: {exc}")
+                self.status.configure(text="Unexpected recommendation format. See terminal for details.", text_color=ERROR)
+        self.after(80, self.poll_results)
+
+    def display_response(self, response):
+        if not isinstance(response, Mapping):
+            raise TypeError("Expected a recommendation mapping.")
+        status = response.get("status")
+        if status == "ok":
+            self.display_recommendation({"CPU": response["cpu"], "RAM": response["ram"],
+                                         "SSD": response["storage"], "GPU": response["gpu"]})
+            category = str(response["class"]).replace("_", " ").title()
+            self.status.configure(text=f"Recommended class: {category}  |  Rule: {str(response['rule']).upper()}",
+                                  text_color=SUCCESS)
+        elif status == "warning":
+            self.clear_results()
+            reason = str(response.get("reason", "warning"))
+            message = ("Your budget is too low for the selected usage."
+                       if reason == "budget_too_low" else reason.replace("_", " ").capitalize())
+            self.status.configure(text=f"{message} Rule: {str(response.get('rule', '')).upper()}",
                                   text_color=ERROR)
-            print(f"Recommendation error: {exc}")
+        elif status == "invalid_input":
+            self.clear_results()
+            self.status.configure(text="Prolog rejected the inputs. Check your preferences.", text_color=ERROR)
+        elif status is None:
+            # Retain the original GUI integration method for a custom provider.
+            self.display_recommendation(response)
+        else:
+            raise ValueError("Unrecognized status.")
 
     def display_recommendation(self, specifications):
         """Existing integration method. Call on the GUI thread with CPU/RAM/SSD/GPU mapping."""
@@ -270,8 +348,10 @@ class LaptopAdvisor(ctk.CTk):
             text_color=SUCCESS if all(v != "—" for v in values.values()) else MUTED)
 
     def reset(self):
-        for key, field in self.fields.items():
-            field.set(OPTIONS[key][0])
+        self.invalidate_request()
+        for key in ("usage", "portability"):
+            self.fields[key].set(OPTIONS[key][0])
+        self.budget_var.set("")
         self.clear_results()
         self.status.configure(text="Demo mode: sample labels only." if self.demo else
                               "Complete your preferences to get started.", text_color=MUTED)
