@@ -1,0 +1,11 @@
+﻿Test ID,Usage,Budget amount,Budget category,Portability,Expected status,Expected result,Expected rule,Actual status,Actual result,Actual rule,Hardware match,Outcome,Details
+BC01,Studying,1,Low,no,ok,basic,r1,ok,basic,r1,Yes,PASS,
+BC02,Studying,149999,Low,no,ok,basic,r1,ok,basic,r1,Yes,PASS,
+BC03,Studying,150000,Medium,no,ok,balanced,r2,ok,balanced,r2,Yes,PASS,
+BC04,Studying,299999,Medium,no,ok,balanced,r2,ok,balanced,r2,Yes,PASS,
+BC05,Office,300000,High,no,ok,business,r9,ok,business,r9,Yes,PASS,
+IC01,Studying,0,Invalid,no,invalid_input,invalid_input,,invalid_input,invalid_input,,N/A,PASS,
+IC02,Studying,-1,Invalid,no,invalid_input,invalid_input,,invalid_input,invalid_input,,N/A,PASS,
+IC03,Studying,150000.5,Invalid,no,invalid_input,invalid_input,,invalid_input,invalid_input,,N/A,PASS,
+IC04,unknown,200000,Medium,no,invalid_input,invalid_input,,invalid_input,invalid_input,,N/A,PASS,
+IC05,Office,200000,Medium,maybe,invalid_input,invalid_input,,invalid_input,invalid_input,,N/A,PASS,
